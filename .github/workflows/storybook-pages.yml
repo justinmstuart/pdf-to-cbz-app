@@ -13,7 +13,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: storybook-pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -39,7 +39,7 @@ jobs:
         run: npm run build-storybook
 
       - name: Verify GitHub Pages base path
-        run: grep -q '/pdf-to-cbz-app/' storybook-static/index.html
+        run: grep -q 'src="/pdf-to-cbz-app/assets/' storybook-static/iframe.html
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v6
@@ -57,6 +57,9 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
 
     steps:
       - name: Deploy to GitHub Pages
