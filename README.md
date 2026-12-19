@@ -7,21 +7,61 @@ A web application for converting PDF files into CBZ archives — a comic book-fr
 
 Backend API: [pdf-to-cbz-api](https://github.com/justinmstuart/pdf-to-cbz-api).
 
-Files are processed entirely through a backend API and are **never stored** by this frontend application.
+The browser sends PDFs to the configured backend API for conversion. The frontend does not keep a copy on its server.
 
 ## Features
 
 - **Drag & drop or click-to-upload** PDF conversion
 - **Instant download** — the converted CBZ file is downloaded automatically
-- **Privacy-first** — files are passed directly to the API and not retained
+- **Direct upload** — the browser sends the file to the API without routing it through the frontend server
 - **Dockerised** — ships with a multi-stage Dockerfile and `docker-compose.yml`
 
-## How It Works
+## Architecture and request flow
 
-1. The user selects or drops a `.pdf` file
-2. The frontend POSTs the file to the configured backend API (`POST /pdf-to-cbz/`)
-3. The API returns a CBZ binary response
-4. The browser downloads the file with the original filename and a `.cbz` extension
+The Next.js app provides the UI. The browser uploads directly to the companion
+[Flask API](https://github.com/justinmstuart/pdf-to-cbz-api), which uses its
+`python-utils` submodule to convert the PDF and returns the CBZ as a binary
+attachment. Next.js does not proxy the upload.
+
+```mermaid
+flowchart LR
+    A[Drop or select a PDF] --> B[Browser sends multipart POST]
+    B --> C[Flask validates the upload and converts it via python-utils]
+    C --> D[API returns a CBZ attachment]
+    D --> E[Browser downloads the response blob]
+```
+
+The browser sends `POST /pdf-to-cbz/` with a multipart `file` field. On success
+it downloads the response with the original filename and a `.cbz` extension.
+On failure, the frontend clears the spinner and logs the error to the browser
+console; it does not show an inline error.
+
+- **Timeouts:** The browser request has no explicit timeout. The API's
+  Gunicorn deployment defaults to 120 seconds via `GUNICORN_TIMEOUT`.
+- **Upload limits:** The API defaults both `MAX_CONTENT_LENGTH` and
+  `MAX_FORM_MEMORY_SIZE` to 1,048,576,000 bytes. A deployment proxy can impose
+  a lower limit. This is a request-size limit, not a promise that a PDF of
+  that exact size will upload.
+- **File handling:** The frontend has no server-side upload storage. The API
+  writes temporary files during conversion and removes them on the successful
+  path. Do not assume that every failure path removes temporary files.
+
+### Run both services locally
+
+Start the API using its [setup guide](https://github.com/justinmstuart/pdf-to-cbz-api#setup).
+Then set `NEXT_PUBLIC_API_BASE_URL` to an address reachable from the browser:
+`http://localhost:5000` for Flask development or `http://localhost:8000` for
+Docker/Gunicorn. If the API's allowed origins are restricted, include the
+frontend origin (normally `http://localhost:3000`). Continue with the frontend
+setup below and try a non-sensitive sample PDF.
+
+### Design tradeoffs
+
+Direct uploads keep the Next.js server out of the conversion path, but require
+a browser-reachable API and a matching cross-origin configuration.
+`NEXT_PUBLIC_*` settings are built into the browser bundle. The configured
+Bearer value is browser-visible, not per-user authentication; do not place
+private credentials in public settings.
 
 ## Tech Stack
 
@@ -59,7 +99,7 @@ cp .env.example .env.local
 | Variable | Description | Example |
 |---|---|---|
 | `NEXT_PUBLIC_API_BASE_URL` | Base URL of the backend API | `http://localhost:8000` (Docker) or `http://localhost:5000` (local Flask) |
-| `NEXT_PUBLIC_API_SECRET_KEY` | Bearer token sent with every API request | `your-secret-key` |
+| `NEXT_PUBLIC_API_SECRET_KEY` | Browser-visible Bearer value sent to the API (not a private credential) | `local-development-value` |
 | `NEXT_PUBLIC_GITHUB_REPO_URL` | GitHub repo URL shown in the footer | `https://github.com/justinmstuart/pdf-to-cbz-app` |
 
 ### Development Server
