@@ -12,13 +12,12 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
-# Build-time env vars (NEXT_PUBLIC_* are inlined at build time)
-ARG NEXT_PUBLIC_API_BASE_URL
-ARG NEXT_PUBLIC_API_SECRET_KEY
+# Build-time env var (NEXT_PUBLIC_* are inlined at build time).
+# API_BASE_URL and API_SECRET_KEY are intentionally NOT here: they are
+# server-only secrets passed at runtime, so they never enter the bundle
+# or the image build history.
 ARG NEXT_PUBLIC_GITHUB_REPO_URL
 
-ENV NEXT_PUBLIC_API_BASE_URL=$NEXT_PUBLIC_API_BASE_URL
-ENV NEXT_PUBLIC_API_SECRET_KEY=$NEXT_PUBLIC_API_SECRET_KEY
 ENV NEXT_PUBLIC_GITHUB_REPO_URL=$NEXT_PUBLIC_GITHUB_REPO_URL
 
 RUN npm run build

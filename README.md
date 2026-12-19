@@ -19,9 +19,10 @@ Files are processed entirely through a backend API and are **never stored** by t
 ## How It Works
 
 1. The user selects or drops a `.pdf` file
-2. The frontend POSTs the file to the configured backend API (`POST /pdf-to-cbz/`)
-3. The API returns a CBZ binary response
-4. The browser downloads the file with the original filename and a `.cbz` extension
+2. The frontend POSTs the file to a local Next.js route handler (`POST /api/pdf-to-cbz`)
+3. The route handler attaches the bearer token server-side and forwards the file to the backend API (`POST /pdf-to-cbz/`) — the API secret never reaches the browser
+4. The API returns a CBZ binary response
+5. The browser downloads the file with the original filename and a `.cbz` extension
 
 ## Tech Stack
 
@@ -58,9 +59,11 @@ cp .env.example .env.local
 
 | Variable | Description | Example |
 |---|---|---|
-| `NEXT_PUBLIC_API_BASE_URL` | Base URL of the backend API | `http://localhost:8000` (Docker) or `http://localhost:5000` (local Flask) |
-| `NEXT_PUBLIC_API_SECRET_KEY` | Bearer token sent with every API request | `your-secret-key` |
+| `API_BASE_URL` | Base URL of the backend API, read by the server-side proxy | `http://localhost:8000` (Docker) or `http://localhost:5000` (local Flask) |
+| `API_SECRET_KEY` | Bearer token the server-side proxy sends to the API | `your-secret-key` |
 | `NEXT_PUBLIC_GITHUB_REPO_URL` | GitHub repo URL shown in the footer | `https://github.com/justinmstuart/pdf-to-cbz-app` |
+
+`API_BASE_URL` and `API_SECRET_KEY` are server-only. Do not rename them to `NEXT_PUBLIC_*` — Next.js inlines every `NEXT_PUBLIC_*` variable into the browser bundle, which is exactly what the proxy exists to prevent.
 
 ### Development Server
 
@@ -89,40 +92,41 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 ### Build and Run with Docker Compose
 
 ```bash
-NEXT_PUBLIC_API_BASE_URL=http://your-api:8000 \
-NEXT_PUBLIC_API_SECRET_KEY=your-secret \
+API_BASE_URL=http://your-api:8000 \
+API_SECRET_KEY=your-secret \
 NEXT_PUBLIC_GITHUB_REPO_URL=https://github.com/justinmstuart/pdf-to-cbz-app \
 docker compose up --build
 ```
 
-The app will be available at [http://localhost:3000](http://localhost:3000).
+The app will be available at [http://localhost:3000](http://localhost:3000). `API_BASE_URL` and `API_SECRET_KEY` are runtime environment variables — changing them does not require a rebuild.
 
 ### Build Manually
 
 ```bash
 docker build \
-  --build-arg NEXT_PUBLIC_API_BASE_URL=http://your-api:8000 \
-  --build-arg NEXT_PUBLIC_API_SECRET_KEY=your-secret \
   --build-arg NEXT_PUBLIC_GITHUB_REPO_URL=https://github.com/justinmstuart/pdf-to-cbz-app \
   -t pdf-to-cbz-app .
 
-docker run -p 3000:3000 pdf-to-cbz-app
+docker run -p 3000:3000 \
+  -e API_BASE_URL=http://your-api:8000 \
+  -e API_SECRET_KEY=your-secret \
+  pdf-to-cbz-app
 ```
 
-> **Note:** `NEXT_PUBLIC_*` variables are inlined at build time by Next.js. You must pass them as Docker build arguments — runtime environment variables will not work for these.
+> **Note:** `NEXT_PUBLIC_*` variables are inlined at build time by Next.js. You must pass them as Docker build arguments — runtime environment variables will not work for these. `API_BASE_URL` and `API_SECRET_KEY` are the opposite: they are read at request time by the server-side proxy, so they are passed as runtime environment variables and changing them never requires a rebuild.
 
 ## Project Structure
 
 ```
 src/
 ├── app/            # Next.js App Router pages and layout
+│   └── api/pdf-to-cbz/route.ts    # Server-side proxy: attaches the API bearer token
 ├── components/     # Reusable UI components (each with optional stories)
 ├── hooks/          # Custom React hooks
-│   ├── useFetch.tsx              # Low-level fetch wrapper with Bearer auth
+│   ├── useFetch.tsx              # Low-level fetch wrapper
 │   └── usePdfToCbzConverter.tsx  # Orchestrates upload and download
-├── utils/
-│   └── blob.ts     # Utility for triggering browser file downloads
-└── env.ts          # Centralised environment variable access
+└── utils/
+    └── blob.ts     # Utility for triggering browser file downloads
 ```
 
 ## Contributing

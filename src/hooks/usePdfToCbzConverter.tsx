@@ -11,7 +11,7 @@ const usePdfToCbzConverter = () => {
       try {
         setLoading(true);
 
-        const response = await postWithFile('/pdf-to-cbz/', file);
+        const response = await postWithFile('/api/pdf-to-cbz', file);
 
         const blob = await response.blob();
 
