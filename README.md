@@ -5,6 +5,8 @@
 
 A web application for converting PDF files into CBZ archives — a comic book-friendly format compatible with most e-readers and comic book readers.
 
+Backend API: [pdf-to-cbz-api](https://github.com/justinmstuart/pdf-to-cbz-api).
+
 Files are processed entirely through a backend API and are **never stored** by this frontend application.
 
 ## Features
@@ -56,9 +58,9 @@ cp .env.example .env.local
 
 | Variable | Description | Example |
 |---|---|---|
-| `NEXT_PUBLIC_API_BASE_URL` | Base URL of the backend API | `http://localhost:3001` |
+| `NEXT_PUBLIC_API_BASE_URL` | Base URL of the backend API | `http://localhost:8000` (Docker) or `http://localhost:5000` (local Flask) |
 | `NEXT_PUBLIC_API_SECRET_KEY` | Bearer token sent with every API request | `your-secret-key` |
-| `NEXT_PUBLIC_GITHUB_REPO_URL` | GitHub repo URL shown in the footer | `https://github.com/your/repo` |
+| `NEXT_PUBLIC_GITHUB_REPO_URL` | GitHub repo URL shown in the footer | `https://github.com/justinmstuart/pdf-to-cbz-app` |
 
 ### Development Server
 
@@ -87,9 +89,9 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 ### Build and Run with Docker Compose
 
 ```bash
-NEXT_PUBLIC_API_BASE_URL=http://your-api:3001 \
+NEXT_PUBLIC_API_BASE_URL=http://your-api:8000 \
 NEXT_PUBLIC_API_SECRET_KEY=your-secret \
-NEXT_PUBLIC_GITHUB_REPO_URL=https://github.com/your/repo \
+NEXT_PUBLIC_GITHUB_REPO_URL=https://github.com/justinmstuart/pdf-to-cbz-app \
 docker compose up --build
 ```
 
@@ -99,9 +101,9 @@ The app will be available at [http://localhost:3000](http://localhost:3000).
 
 ```bash
 docker build \
-  --build-arg NEXT_PUBLIC_API_BASE_URL=http://your-api:3001 \
+  --build-arg NEXT_PUBLIC_API_BASE_URL=http://your-api:8000 \
   --build-arg NEXT_PUBLIC_API_SECRET_KEY=your-secret \
-  --build-arg NEXT_PUBLIC_GITHUB_REPO_URL=https://github.com/your/repo \
+  --build-arg NEXT_PUBLIC_GITHUB_REPO_URL=https://github.com/justinmstuart/pdf-to-cbz-app \
   -t pdf-to-cbz-app .
 
 docker run -p 3000:3000 pdf-to-cbz-app
@@ -126,3 +128,7 @@ src/
 ## Contributing
 
 Pull requests and issues are welcome. Please open an issue first to discuss significant changes.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
