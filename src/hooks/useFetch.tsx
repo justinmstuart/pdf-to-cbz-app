@@ -1,16 +1,13 @@
-import env from '../env';
-
 const useFetch = () => {
   const postWithFile = async (url: string, file: File) => {
     const formData = new FormData();
     formData.append('file', file);
 
     try {
-      const response = await fetch(`${env.apiBaseUrl}${url}`, {
+      // The upload goes to a local Next.js route handler, which attaches the
+      // API bearer token server-side. The browser never sees the secret.
+      const response = await fetch(url, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${env.apiSecretKey}`,
-        },
         body: formData,
       });
 
