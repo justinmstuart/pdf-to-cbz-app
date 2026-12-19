@@ -1,6 +1,7 @@
 # PDF → CBZ App
 
 [![CI](https://github.com/justinmstuart/pdf-to-cbz-app/actions/workflows/ci.yml/badge.svg)](https://github.com/justinmstuart/pdf-to-cbz-app/actions/workflows/ci.yml)
+[![Storybook](https://img.shields.io/badge/Storybook-deployed-ff4785?logo=storybook&logoColor=white)](https://justinmstuart.github.io/pdf-to-cbz-app/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 A web application for converting PDF files into CBZ archives — a comic book-friendly format compatible with most e-readers and comic book readers.
@@ -86,6 +87,19 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 | `npm run test:watch` | Run tests in watch mode |
 | `npm run storybook` | Start Storybook on port 6006 |
 | `npm run build-storybook` | Build a static Storybook |
+
+### Storybook
+
+The hosted Storybook is published at [https://justinmstuart.github.io/pdf-to-cbz-app/](https://justinmstuart.github.io/pdf-to-cbz-app/). Pushes to `main` deploy it automatically through the `Deploy Storybook to GitHub Pages` workflow, and pull requests build the static Storybook to verify it before merge.
+
+To build and preview it locally:
+
+```bash
+npm run build-storybook
+npm run storybook
+```
+
+When building for GitHub Pages, the workflow sets `STORYBOOK_BASE_PATH=/pdf-to-cbz-app/` so the static build serves its assets from the project-site subpath. Local builds use the default root path.
 
 ## Docker
 
