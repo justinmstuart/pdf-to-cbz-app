@@ -10,6 +10,10 @@ Backend API: [pdf-to-cbz-api](https://github.com/justinmstuart/pdf-to-cbz-api).
 
 Files are processed entirely through a backend API and are **never stored** by this frontend application.
 
+## Screenshot
+
+![PDF → CBZ App home page in a dark neon pixel style: a "PDF → CBZ" heading, an upload panel that says "Drop file here or click to browse" with a Select PDF File button, and three cards for Open Source, Private and Compatible](docs/screenshot.png)
+
 ## Features
 
 - **Drag & drop or click-to-upload** PDF conversion
