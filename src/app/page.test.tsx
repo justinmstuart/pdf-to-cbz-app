@@ -76,6 +76,33 @@ describe('Home', () => {
     expect(getByText('Converting your PDF...')).toBeInTheDocument();
   });
 
+  it('shows an accessible error message and clears loading when conversion fails', async () => {
+    const consoleError = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: false,
+      status: 400,
+      text: () => Promise.resolve('{"error":"Invalid file type, only PDF allowed"}'),
+    });
+
+    const user = userEvent.setup();
+    const { getByLabelText, findByRole, queryByRole } = render(<Home />);
+    const file = new File(['dummy'], 'test.pdf', { type: 'application/pdf' });
+
+    await user.upload(getByLabelText('PDF files'), file);
+
+    const alert = await findByRole('alert');
+    expect(alert).toHaveTextContent('Invalid file type, only PDF allowed');
+    await waitFor(() => {
+      expect(
+        queryByRole('status', { name: 'Loading' }),
+      ).not.toBeInTheDocument();
+    });
+
+    consoleError.mockRestore();
+  });
+
   it('renders link to documentation', () => {
     process.env.NEXT_PUBLIC_GITHUB_REPO_URL = 'https://github.com/test-repo';
     const { getByRole } = render(<Home />);

@@ -3,12 +3,13 @@
  */
 
 import { POST } from './route';
+import { resetRateLimit } from './rateLimit';
 
 const CBZ_BYTES = new Uint8Array([
   0x50, 0x4b, 0x03, 0x04, 0x66, 0x61, 0x6b, 0x65,
 ]);
 
-function createUploadRequest(): Request {
+function createUploadRequest(headers: Record<string, string> = {}): Request {
   const formData = new FormData();
   formData.append(
     'file',
@@ -16,7 +17,32 @@ function createUploadRequest(): Request {
   );
   return new Request('http://localhost:3000/api/pdf-to-cbz', {
     method: 'POST',
+    headers,
     body: formData,
+  });
+}
+
+function createRawRequest(
+  body: BodyInit,
+  headers: Record<string, string> = {},
+): Request {
+  return new Request('http://localhost:3000/api/pdf-to-cbz', {
+    method: 'POST',
+    headers: {
+      'content-type': 'multipart/form-data; boundary=test-boundary',
+      ...headers,
+    },
+    body,
+  });
+}
+
+function successfulUpstreamResponse(): Response {
+  return new Response(CBZ_BYTES, {
+    status: 200,
+    headers: {
+      'content-type': 'application/vnd.comicbook+zip',
+      'content-disposition': 'attachment; filename="comic.cbz"',
+    },
   });
 }
 
@@ -26,13 +52,21 @@ describe('POST /api/pdf-to-cbz', () => {
   beforeEach(() => {
     process.env.API_BASE_URL = 'http://api:8000';
     process.env.API_SECRET_KEY = 'test-secret';
+    resetRateLimit();
     global.fetch = jest.fn() as unknown as typeof fetch;
   });
 
   afterEach(() => {
     delete process.env.API_BASE_URL;
     delete process.env.API_SECRET_KEY;
+    delete process.env.MAX_UPLOAD_BYTES;
+    delete process.env.CONVERSION_TIMEOUT_MS;
+    delete process.env.RATE_LIMIT_MAX;
+    delete process.env.RATE_LIMIT_WINDOW_MS;
+    delete process.env.ALLOWED_ORIGINS;
+    resetRateLimit();
     global.fetch = originalFetch;
+    jest.useRealTimers();
     jest.restoreAllMocks();
   });
 
@@ -71,15 +105,7 @@ describe('POST /api/pdf-to-cbz', () => {
   });
 
   it('forwards the upload to the API with the bearer token attached server-side', async () => {
-    (global.fetch as jest.Mock).mockResolvedValue(
-      new Response(CBZ_BYTES, {
-        status: 200,
-        headers: {
-          'content-type': 'application/vnd.comicbook+zip',
-          'content-disposition': 'attachment; filename="comic.cbz"',
-        },
-      }),
-    );
+    (global.fetch as jest.Mock).mockResolvedValue(successfulUpstreamResponse());
 
     const response = await POST(createUploadRequest());
 
@@ -93,6 +119,7 @@ describe('POST /api/pdf-to-cbz', () => {
       /^multipart\/form-data; boundary=/,
     );
     expect(init.body).toBeInstanceOf(ReadableStream);
+    expect(init.signal).toBeInstanceOf(AbortSignal);
 
     // The CBZ payload and headers flow back to the browser.
     expect(response.status).toBe(200);
@@ -107,12 +134,7 @@ describe('POST /api/pdf-to-cbz', () => {
 
   it('trims a trailing slash from the configured base URL', async () => {
     process.env.API_BASE_URL = 'http://api:8000/';
-    (global.fetch as jest.Mock).mockResolvedValue(
-      new Response(CBZ_BYTES, {
-        status: 200,
-        headers: { 'content-type': 'application/vnd.comicbook+zip' },
-      }),
-    );
+    (global.fetch as jest.Mock).mockResolvedValue(successfulUpstreamResponse());
 
     await POST(createUploadRequest());
 
@@ -135,6 +157,22 @@ describe('POST /api/pdf-to-cbz', () => {
     expect(body.error).toContain('Unauthorized');
   });
 
+  it('does not forward raw HTML error pages from the API', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue(
+      new Response('<!doctype html><html><body>Secret stack trace</body></html>', {
+        status: 500,
+        statusText: 'Internal Server Error',
+      }),
+    );
+
+    const response = await POST(createUploadRequest());
+
+    expect(response.status).toBe(500);
+    const body = await response.json();
+    expect(body.error).toBe('Internal Server Error');
+    expect(body.error).not.toContain('<');
+  });
+
   it('returns 502 when the API is unreachable', async () => {
     (global.fetch as jest.Mock).mockRejectedValue(new Error('ECONNREFUSED'));
 
@@ -143,5 +181,142 @@ describe('POST /api/pdf-to-cbz', () => {
     expect(response.status).toBe(502);
     const body = await response.json();
     expect(body.error).toContain('Could not reach the conversion API');
+  });
+
+  it('returns 504 when the upstream conversion times out', async () => {
+    process.env.CONVERSION_TIMEOUT_MS = '20';
+    jest.useFakeTimers();
+    (global.fetch as jest.Mock).mockImplementation(
+      (_url: string, init: RequestInit) =>
+        new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+          });
+        }),
+    );
+
+    const pending = POST(createUploadRequest());
+    await jest.advanceTimersByTimeAsync(20);
+    const response = await pending;
+
+    expect(response.status).toBe(504);
+    const body = await response.json();
+    expect(body.error).toContain('timed out');
+    const [, init] = (global.fetch as jest.Mock).mock.calls[0];
+    expect(init.signal.aborted).toBe(true);
+  });
+
+  it('rejects requests with an oversized Content-Length header with 413', async () => {
+    const response = await POST(
+      createRawRequest(new Uint8Array([1, 2, 3]), {
+        'content-length': String(50 * 1024 * 1024 + 1),
+      }),
+    );
+
+    expect(response.status).toBe(413);
+    const body = await response.json();
+    expect(body.error).toContain('maximum allowed size');
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects streamed uploads that exceed the limit even when Content-Length is missing or wrong', async () => {
+    process.env.MAX_UPLOAD_BYTES = '16';
+    (global.fetch as jest.Mock).mockImplementation(
+      async (_url: string, init: RequestInit) => {
+        const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+        for (;;) {
+          const { done } = await reader.read();
+          if (done) break;
+        }
+        return successfulUpstreamResponse();
+      },
+    );
+
+    const response = await POST(
+      createRawRequest(new Uint8Array(64), { 'content-length': '4' }),
+    );
+
+    expect(response.status).toBe(413);
+    const body = await response.json();
+    expect(body.error).toContain('maximum allowed size');
+  });
+
+  it('rejects cross-origin requests with 403', async () => {
+    const response = await POST(
+      createUploadRequest({ origin: 'https://evil.example' }),
+    );
+
+    expect(response.status).toBe(403);
+    const body = await response.json();
+    expect(body.error).toContain('Origin');
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('allows same-origin requests', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue(successfulUpstreamResponse());
+
+    const response = await POST(
+      createUploadRequest({ origin: 'http://localhost:3000' }),
+    );
+
+    expect(response.status).toBe(200);
+  });
+
+  it('allows origins listed in ALLOWED_ORIGINS', async () => {
+    process.env.ALLOWED_ORIGINS =
+      'https://allowed.example, https://other.example';
+    (global.fetch as jest.Mock).mockResolvedValue(successfulUpstreamResponse());
+
+    const response = await POST(
+      createUploadRequest({ origin: 'https://allowed.example' }),
+    );
+
+    expect(response.status).toBe(200);
+  });
+
+  it('allows requests without an Origin header', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue(successfulUpstreamResponse());
+
+    const response = await POST(createUploadRequest());
+
+    expect(response.status).toBe(200);
+  });
+
+  it('rate limits repeated requests per client IP with 429 and Retry-After', async () => {
+    process.env.RATE_LIMIT_MAX = '2';
+    process.env.RATE_LIMIT_WINDOW_MS = '60000';
+    (global.fetch as jest.Mock).mockResolvedValue(successfulUpstreamResponse());
+
+    const first = await POST(
+      createUploadRequest({ 'x-forwarded-for': '203.0.113.1, 10.0.0.1' }),
+    );
+    const second = await POST(
+      createUploadRequest({ 'x-forwarded-for': '203.0.113.1' }),
+    );
+    const third = await POST(
+      createUploadRequest({ 'x-forwarded-for': '203.0.113.1' }),
+    );
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(third.status).toBe(429);
+    expect(third.headers.get('retry-after')).toMatch(/^\d+$/);
+    const body = await third.json();
+    expect(body.error).toContain('Too many requests');
+  });
+
+  it('tracks rate limits separately for different client IPs', async () => {
+    process.env.RATE_LIMIT_MAX = '1';
+    (global.fetch as jest.Mock).mockResolvedValue(successfulUpstreamResponse());
+
+    const first = await POST(
+      createUploadRequest({ 'x-forwarded-for': '203.0.113.1' }),
+    );
+    const second = await POST(
+      createUploadRequest({ 'x-forwarded-for': '203.0.113.2' }),
+    );
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
   });
 });

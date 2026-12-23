@@ -6,5 +6,7 @@ export const initiateDownload = (blob: Blob, filename: string) => {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  // Defer revocation so browsers such as Firefox and Safari have time to
+  // start reading the blob before the object URL disappears.
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 };

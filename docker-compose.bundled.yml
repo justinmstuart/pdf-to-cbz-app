@@ -1,0 +1,29 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_GITHUB_REPO_URL: ${NEXT_PUBLIC_GITHUB_REPO_URL:-}
+    ports:
+      - "3000:3000"
+    environment:
+      - API_BASE_URL=http://api:8000
+      - API_SECRET_KEY=${API_SECRET_KEY:?Set API_SECRET_KEY to a shared secret for the app and API}
+      - CONVERSION_TIMEOUT_MS=${CONVERSION_TIMEOUT_MS:-}
+      - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-}
+      - RATE_LIMIT_MAX=${RATE_LIMIT_MAX:-}
+      - RATE_LIMIT_WINDOW_MS=${RATE_LIMIT_WINDOW_MS:-}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ${API_REPO_PATH:-../pdf-to-cbz-api}
+    expose:
+      - "8000"
+    environment:
+      - API_SECRET=${API_SECRET_KEY:?Set API_SECRET_KEY to a shared secret for the app and API}
+    restart: unless-stopped

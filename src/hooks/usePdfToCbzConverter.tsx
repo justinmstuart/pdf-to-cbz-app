@@ -1,33 +1,66 @@
 import { useCallback, useState } from 'react';
-import useFetch from './useFetch';
+import useFetch, {
+  CLIENT_TIMEOUT_MESSAGE,
+  DEFAULT_CLIENT_TIMEOUT_MS,
+} from './useFetch';
 import { initiateDownload } from '@/utils/blob';
+
+export interface ConvertOptions {
+  timeoutMs?: number;
+}
 
 const usePdfToCbzConverter = () => {
   const { postWithFile } = useFetch();
   const [isLoading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleFile = useCallback(
-    async (file: File) => {
+    async (file: File, options: ConvertOptions = {}) => {
+      const timeoutMs = options.timeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS;
+
+      setLoading(true);
+      setError(null);
+
+      const controller = new AbortController();
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
       try {
-        setLoading(true);
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(() => {
+            controller.abort();
+            reject(new Error(CLIENT_TIMEOUT_MESSAGE));
+          }, timeoutMs);
+        });
 
-        const response = await postWithFile('/api/pdf-to-cbz', file);
+        const conversionPromise = (async () => {
+          const response = await postWithFile('/api/pdf-to-cbz', file, {
+            timeoutMs,
+            signal: controller.signal,
+          });
 
-        const blob = await response.blob();
+          const blob = await response.blob();
+          const filename = file.name.replace(/\.pdf$/i, '.cbz');
 
-        const filename = file.name.replace(/\.pdf$/i, '.cbz');
+          initiateDownload(blob, filename);
+        })();
 
-        initiateDownload(blob, filename);
+        await Promise.race([conversionPromise, timeoutPromise]);
       } catch (error) {
         console.error('Error during file conversion:', error);
+        setError(
+          error instanceof Error && error.message
+            ? error.message
+            : 'Conversion failed. Please try again.',
+        );
+      } finally {
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
+        setLoading(false);
       }
-
-      setLoading(false);
     },
     [postWithFile],
   );
 
-  return { isLoading, handleFile };
+  return { isLoading, error, handleFile };
 };
 
 export default usePdfToCbzConverter;
