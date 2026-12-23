@@ -61,13 +61,12 @@ describe('rateLimit', () => {
   });
 
   it('refunds a consumed request without moving the window', () => {
-    expect(
-      checkRateLimit('client', {
-        maxRequests: 1,
-        windowMs: 60_000,
-        now: 1_000,
-      }).allowed,
-    ).toBe(true);
+    const first = checkRateLimit('client', {
+      maxRequests: 1,
+      windowMs: 60_000,
+      now: 1_000,
+    });
+    expect(first.allowed).toBe(true);
     expect(
       checkRateLimit('client', {
         maxRequests: 1,
@@ -76,7 +75,7 @@ describe('rateLimit', () => {
       }).allowed,
     ).toBe(false);
 
-    refundRateLimit('client', 1_001);
+    refundRateLimit('client', first.resetAt, 1_001);
 
     expect(
       checkRateLimit('client', {
@@ -85,5 +84,31 @@ describe('rateLimit', () => {
         now: 1_002,
       }).allowed,
     ).toBe(true);
+  });
+
+  it('does not refund a bucket from an expired window', () => {
+    const first = checkRateLimit('client', {
+      maxRequests: 1,
+      windowMs: 60_000,
+      now: 1_000,
+    });
+    expect(first.allowed).toBe(true);
+
+    const nextWindow = checkRateLimit('client', {
+      maxRequests: 1,
+      windowMs: 60_000,
+      now: 61_001,
+    });
+    expect(nextWindow.allowed).toBe(true);
+
+    refundRateLimit('client', first.resetAt, 61_001);
+
+    expect(
+      checkRateLimit('client', {
+        maxRequests: 1,
+        windowMs: 60_000,
+        now: 61_002,
+      }).allowed,
+    ).toBe(false);
   });
 });

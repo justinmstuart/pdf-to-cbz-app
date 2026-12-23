@@ -8,6 +8,7 @@ export interface RateLimitOptions {
 export interface RateLimitResult {
   allowed: boolean;
   retryAfterSeconds: number;
+  resetAt: number;
 }
 
 interface RateLimitBucket {
@@ -49,19 +50,21 @@ export function checkRateLimit(
     if (!current) {
       pruneBuckets(now, maxBuckets);
     }
-    buckets.set(key, { count: 1, resetAt: now + windowMs });
-    return { allowed: true, retryAfterSeconds: 0 };
+    const resetAt = now + windowMs;
+    buckets.set(key, { count: 1, resetAt });
+    return { allowed: true, retryAfterSeconds: 0, resetAt };
   }
 
   if (current.count >= maxRequests) {
     return {
       allowed: false,
       retryAfterSeconds: Math.max(1, Math.ceil((current.resetAt - now) / 1000)),
+      resetAt: current.resetAt,
     };
   }
 
   current.count += 1;
-  return { allowed: true, retryAfterSeconds: 0 };
+  return { allowed: true, retryAfterSeconds: 0, resetAt: current.resetAt };
 }
 
 export function getClientIp(
@@ -85,9 +88,15 @@ export function getClientIp(
   return null;
 }
 
-export function refundRateLimit(key: string, now = Date.now()): void {
+export function refundRateLimit(
+  key: string,
+  resetAt: number,
+  now = Date.now(),
+): void {
   const current = buckets.get(key);
-  if (!current || current.resetAt <= now) return;
+  if (!current || current.resetAt !== resetAt || current.resetAt <= now) {
+    return;
+  }
   if (current.count > 0) {
     current.count -= 1;
   }

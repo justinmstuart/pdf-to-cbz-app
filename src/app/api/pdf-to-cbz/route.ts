@@ -275,6 +275,7 @@ export async function POST(request: Request): Promise<Response> {
     DEFAULT_RATE_LIMIT_WINDOW_MS,
   );
   const clientIp = getClientIp(request.headers, trustProxyHeaders());
+  let rateLimitResetAt: number | null = null;
   if (clientIp) {
     const rateLimit = checkRateLimit(clientIp, {
       maxRequests: rateLimitMax,
@@ -290,6 +291,8 @@ export async function POST(request: Request): Promise<Response> {
         },
       );
     }
+
+    rateLimitResetAt = rateLimit.resetAt;
   }
 
   const conversionTimeoutMs = parsePositiveInt(
@@ -337,7 +340,9 @@ export async function POST(request: Request): Promise<Response> {
     clearTimeout(timeoutId);
 
     if (exceededUploadSize) {
-      if (clientIp) refundRateLimit(clientIp);
+      if (clientIp && rateLimitResetAt !== null) {
+        refundRateLimit(clientIp, rateLimitResetAt);
+      }
       return jsonResponse({ error: uploadTooLargeMessage }, { status: 413 });
     }
 
