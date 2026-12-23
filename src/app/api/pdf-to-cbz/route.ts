@@ -16,6 +16,7 @@ const DEFAULT_CONVERSION_TIMEOUT_MS = 130_000;
 const DEFAULT_RATE_LIMIT_MAX = 10;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
 const MAX_ERROR_DETAIL_LENGTH = 300;
+const MAX_ERROR_BODY_BYTES = 4096;
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
   if (!value) return fallback;
@@ -103,6 +104,47 @@ function createByteLimitedStream(
   });
 }
 
+async function readLimitedText(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+): Promise<string> {
+  if (!body) return '';
+
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let total = 0;
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      if (total + value.byteLength > maxBytes) {
+        const remaining = maxBytes - total;
+        if (remaining > 0) {
+          text += decoder.decode(value.subarray(0, remaining), {
+            stream: true,
+          });
+        }
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+
+      total += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // The reader was already released or cancelled.
+    }
+  }
+}
+
 function isOriginAllowed(request: Request): boolean {
   const origin = request.headers.get('origin');
   if (!origin) return true;
@@ -122,6 +164,10 @@ function isOriginAllowed(request: Request): boolean {
     .filter(Boolean);
 
   return allowedOrigins.includes(origin);
+}
+
+function trustProxyHeaders(): boolean {
+  return (process.env.TRUST_PROXY_HEADERS ?? '').toLowerCase() === 'true';
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -159,10 +205,13 @@ export async function POST(request: Request): Promise<Response> {
     process.env.RATE_LIMIT_WINDOW_MS,
     DEFAULT_RATE_LIMIT_WINDOW_MS,
   );
-  const rateLimit = checkRateLimit(getClientIp(request.headers), {
-    maxRequests: rateLimitMax,
-    windowMs: rateLimitWindowMs,
-  });
+  const rateLimit = checkRateLimit(
+    getClientIp(request.headers, trustProxyHeaders()),
+    {
+      maxRequests: rateLimitMax,
+      windowMs: rateLimitWindowMs,
+    },
+  );
 
   if (!rateLimit.allowed) {
     return Response.json(
@@ -196,10 +245,7 @@ export async function POST(request: Request): Promise<Response> {
   if (contentLengthHeader !== null) {
     const contentLength = Number(contentLengthHeader);
     if (Number.isFinite(contentLength) && contentLength > maxUploadBytes) {
-      return Response.json(
-        { error: uploadTooLargeMessage },
-        { status: 413 },
-      );
+      return Response.json({ error: uploadTooLargeMessage }, { status: 413 });
     }
   }
 
@@ -245,17 +291,13 @@ export async function POST(request: Request): Promise<Response> {
 
     upstream = await fetch(upstreamUrl, init);
   } catch (error) {
+    clearTimeout(timeoutId);
+
     if (exceededUploadSize) {
-      return Response.json(
-        { error: uploadTooLargeMessage },
-        { status: 413 },
-      );
+      return Response.json({ error: uploadTooLargeMessage }, { status: 413 });
     }
 
-    if (
-      timedOut ||
-      (error instanceof Error && error.name === 'TimeoutError')
-    ) {
+    if (timedOut || (error instanceof Error && error.name === 'TimeoutError')) {
       return Response.json(
         { error: 'The conversion API timed out.' },
         { status: 504 },
@@ -267,12 +309,26 @@ export async function POST(request: Request): Promise<Response> {
       { error: 'Could not reach the conversion API.' },
       { status: 502 },
     );
-  } finally {
-    clearTimeout(timeoutId);
   }
 
   if (!upstream.ok) {
-    const detail = await upstream.text().catch(() => '');
+    let detail = '';
+    try {
+      detail = await readLimitedText(upstream.body, MAX_ERROR_BODY_BYTES);
+    } catch (error) {
+      if (!timedOut) {
+        console.error('Error reading upstream error response:', error);
+      }
+    }
+    clearTimeout(timeoutId);
+
+    if (timedOut) {
+      return Response.json(
+        { error: 'The conversion API timed out.' },
+        { status: 504 },
+      );
+    }
+
     return Response.json(
       {
         error: extractUpstreamError(
@@ -286,13 +342,40 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   if (!upstream.body) {
+    clearTimeout(timeoutId);
     return Response.json(
       { error: 'The conversion API returned an empty response.' },
       { status: 502 },
     );
   }
 
-  return new Response(upstream.body, {
+  // Keep the timeout active while the upstream body streams. If a timeout
+  // fires after headers were sent, the browser sees the aborted stream rather
+  // than a 504 (status codes cannot be changed once streaming starts).
+  const reader = upstream.body.getReader();
+  const clearConversionTimeout = () => clearTimeout(timeoutId);
+  const responseBody = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          clearConversionTimeout();
+          controller.close();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        clearConversionTimeout();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      clearConversionTimeout();
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
+
+  return new Response(responseBody, {
     status: upstream.status,
     headers: {
       'Content-Type':

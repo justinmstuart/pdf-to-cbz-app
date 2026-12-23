@@ -63,6 +63,7 @@ describe('POST /api/pdf-to-cbz', () => {
     delete process.env.CONVERSION_TIMEOUT_MS;
     delete process.env.RATE_LIMIT_MAX;
     delete process.env.RATE_LIMIT_WINDOW_MS;
+    delete process.env.TRUST_PROXY_HEADERS;
     delete process.env.ALLOWED_ORIGINS;
     resetRateLimit();
     global.fetch = originalFetch;
@@ -183,6 +184,68 @@ describe('POST /api/pdf-to-cbz', () => {
     expect(body.error).toContain('Could not reach the conversion API');
   });
 
+  it('ignores spoofed forwarding headers unless TRUST_PROXY_HEADERS is enabled', async () => {
+    process.env.RATE_LIMIT_MAX = '1';
+    (global.fetch as jest.Mock).mockImplementation(() =>
+      Promise.resolve(successfulUpstreamResponse()),
+    );
+
+    const first = await POST(
+      createUploadRequest({ 'x-forwarded-for': '203.0.113.1' }),
+    );
+    const second = await POST(
+      createUploadRequest({ 'x-forwarded-for': '203.0.113.2' }),
+    );
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(429);
+  });
+
+  it('aborts a stalled response body after the upstream timeout', async () => {
+    process.env.CONVERSION_TIMEOUT_MS = '20';
+    (global.fetch as jest.Mock).mockImplementation((_url: string, init: RequestInit) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init.signal?.addEventListener('abort', () => {
+            controller.error(new DOMException('Aborted', 'AbortError'));
+          });
+        },
+      });
+      return Promise.resolve(
+        new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'application/vnd.comicbook+zip' },
+        }),
+      );
+    });
+
+    const response = await POST(createUploadRequest());
+    expect(response.status).toBe(200);
+
+    await expect(response.arrayBuffer()).rejects.toThrow();
+  });
+
+  it('returns 504 when reading an upstream error body times out', async () => {
+    process.env.CONVERSION_TIMEOUT_MS = '20';
+    (global.fetch as jest.Mock).mockImplementation((_url: string, init: RequestInit) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init.signal?.addEventListener('abort', () => {
+            controller.error(new DOMException('Aborted', 'AbortError'));
+          });
+        },
+      });
+      return Promise.resolve(
+        new Response(stream, { status: 500, statusText: 'Server Error' }),
+      );
+    });
+
+    const response = await POST(createUploadRequest());
+
+    expect(response.status).toBe(504);
+    expect((await response.json()).error).toContain('timed out');
+  });
+
   it('returns 504 when the upstream conversion times out', async () => {
     process.env.CONVERSION_TIMEOUT_MS = '20';
     jest.useFakeTimers();
@@ -285,7 +348,10 @@ describe('POST /api/pdf-to-cbz', () => {
   it('rate limits repeated requests per client IP with 429 and Retry-After', async () => {
     process.env.RATE_LIMIT_MAX = '2';
     process.env.RATE_LIMIT_WINDOW_MS = '60000';
-    (global.fetch as jest.Mock).mockResolvedValue(successfulUpstreamResponse());
+    process.env.TRUST_PROXY_HEADERS = 'true';
+    (global.fetch as jest.Mock).mockImplementation(() =>
+      Promise.resolve(successfulUpstreamResponse()),
+    );
 
     const first = await POST(
       createUploadRequest({ 'x-forwarded-for': '203.0.113.1, 10.0.0.1' }),
@@ -307,7 +373,10 @@ describe('POST /api/pdf-to-cbz', () => {
 
   it('tracks rate limits separately for different client IPs', async () => {
     process.env.RATE_LIMIT_MAX = '1';
-    (global.fetch as jest.Mock).mockResolvedValue(successfulUpstreamResponse());
+    process.env.TRUST_PROXY_HEADERS = 'true';
+    (global.fetch as jest.Mock).mockImplementation(() =>
+      Promise.resolve(successfulUpstreamResponse()),
+    );
 
     const first = await POST(
       createUploadRequest({ 'x-forwarded-for': '203.0.113.1' }),

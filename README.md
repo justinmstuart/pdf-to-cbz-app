@@ -72,9 +72,9 @@ If you call the API directly from a browser origin instead of through the Next.j
 
 ### Timeouts, upload limits, rate limiting, and privacy
 
-- **Timeouts:** The proxy aborts the upstream fetch after `CONVERSION_TIMEOUT_MS` milliseconds (default `130000`, slightly above the API's default `GUNICORN_TIMEOUT=120` seconds) and returns `504`. The browser request has a matching default timeout of `135000` ms plus abort support, so a hung request recovers the loading state and shows an error. Hosting platforms or reverse proxies in front of either service may enforce their own request timeouts.
+- **Timeouts:** The proxy aborts the upstream request after `CONVERSION_TIMEOUT_MS` milliseconds (default `130000`, slightly above the API's default `GUNICORN_TIMEOUT=120` seconds) and returns `504` if it times out before headers arrive. The timeout stays active while the response body streams; a post-header stall aborts the stream (the status code cannot change to `504` after streaming starts). The browser request uses the same timeout through completion of `response.blob()` (default `135000` ms); after a timeout it shows an error and suppresses any late download. Hosting platforms or reverse proxies in front of either service may enforce their own request timeouts.
 - **Upload limits:** The proxy enforces `MAX_UPLOAD_BYTES` (default `52428800`, 50 MiB) from both `Content-Length` and the streamed body, returning `413` without buffering the upload in memory. The API still defaults `MAX_CONTENT_LENGTH` and `MAX_FORM_MEMORY_SIZE` to `1,048,576,000` bytes each; see the [API reference](https://github.com/justinmstuart/pdf-to-cbz-api#api-reference) for status codes and configuration. A platform in front of the app can impose a lower request limit.
-- **Rate limiting and origin checks:** The proxy applies an in-memory fixed-window rate limiter per client IP (`RATE_LIMIT_MAX` requests per `RATE_LIMIT_WINDOW_MS`, defaults `10` per `60000` ms), keyed by the first `x-forwarded-for` hop or `x-real-ip`. If an `Origin` header is present it must match the request's own origin or a comma-separated entry in `ALLOWED_ORIGINS`. The limiter is per-process and per-instance: it resets on restart, is not shared across replicas, and trusts forwarding headers when present. Public deployments should add authentication, a WAF, or reverse-proxy rate limiting/controls in front of the app.
+- **Rate limiting and origin checks:** The proxy applies an in-memory fixed-window rate limiter (`RATE_LIMIT_MAX` requests per `RATE_LIMIT_WINDOW_MS`, defaults `10` per `60000` ms) and bounds the bucket map by evicting expired/oldest entries. Forwarding headers (`x-forwarded-for`/`x-real-ip`) are only used when `TRUST_PROXY_HEADERS=true`; enable that only behind a reverse proxy that overwrites them. Without it, all clients share one bucket because the Web Request API does not expose the socket address. If an `Origin` header is present it must match the request's own origin or a comma-separated entry in `ALLOWED_ORIGINS`. The limiter is per-process and per-instance: it resets on restart and is not shared across replicas. Public deployments should add authentication, a WAF, or reverse-proxy rate limiting/controls in front of the app.
 - **Privacy:** Files are sent to the app's route handler only to be streamed to the API; the frontend does not write uploads to disk or retain them. The API writes temporary files while converting and removes them on the successful conversion path. This project keeps no user accounts or stored conversion history.
 
 ### Design decisions and tradeoffs
@@ -126,9 +126,10 @@ cp .env.example .env.local
 | `MAX_UPLOAD_BYTES` | Maximum request body size accepted by the proxy (`413` above this) | `52428800` (50 MiB) |
 | `RATE_LIMIT_MAX` | Maximum requests per client IP per rate-limit window | `10` |
 | `RATE_LIMIT_WINDOW_MS` | Rate-limit window in milliseconds | `60000` |
+| `TRUST_PROXY_HEADERS` | Set to `true` only behind a reverse proxy that overwrites `X-Forwarded-For`/`X-Real-IP` | `false` (all clients share one bucket) |
 | `ALLOWED_ORIGINS` | Optional comma-separated extra origins allowed to call the proxy | empty (same-origin only; requests without `Origin` are allowed) |
 
-`API_BASE_URL` and `API_SECRET_KEY` are server-only. Do not rename them to `NEXT_PUBLIC_*` — Next.js inlines every `NEXT_PUBLIC_*` variable into the browser bundle, which is exactly what the proxy exists to prevent. The browser timeout defaults to `135000` ms in `useFetch` (slightly above the proxy default) and is configurable through `postWithFile`/`handleFile` options for callers and tests.
+`API_BASE_URL` and `API_SECRET_KEY` are server-only. Do not rename them to `NEXT_PUBLIC_*` — Next.js inlines every `NEXT_PUBLIC_*` variable into the browser bundle, which is exactly what the proxy exists to prevent. The browser timeout defaults to `135000` ms in `useFetch` (slightly above the proxy default) and is configurable through `postWithFile`/`handleFile` options for callers and tests. Direct exposure without a reverse proxy makes the in-memory rate limiter a shared global bucket; put the app behind a trusted proxy and set `TRUST_PROXY_HEADERS=true` when per-client limiting is needed.
 
 ### Development Server
 
@@ -178,7 +179,7 @@ NEXT_PUBLIC_GITHUB_REPO_URL=https://github.com/justinmstuart/pdf-to-cbz-app \
 docker compose up --build
 ```
 
-The app will be available at [http://localhost:3000](http://localhost:3000). `API_BASE_URL` and `API_SECRET_KEY` are runtime environment variables — changing them does not require a rebuild. The optional hardening variables (`CONVERSION_TIMEOUT_MS`, `MAX_UPLOAD_BYTES`, `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `ALLOWED_ORIGINS`) are also passed through when set.
+The app will be available at [http://localhost:3000](http://localhost:3000). `API_BASE_URL` and `API_SECRET_KEY` are runtime environment variables — changing them does not require a rebuild. The optional hardening variables (`CONVERSION_TIMEOUT_MS`, `MAX_UPLOAD_BYTES`, `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `TRUST_PROXY_HEADERS`, `ALLOWED_ORIGINS`) are also passed through when set.
 
 ### Optional Bundled App + API
 

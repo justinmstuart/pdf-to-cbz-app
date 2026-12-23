@@ -23,10 +23,12 @@ const usePdfToCbzConverter = () => {
 
       const controller = new AbortController();
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
 
       try {
         const timeoutPromise = new Promise<never>((_, reject) => {
           timeoutId = setTimeout(() => {
+            timedOut = true;
             controller.abort();
             reject(new Error(CLIENT_TIMEOUT_MESSAGE));
           }, timeoutMs);
@@ -39,6 +41,7 @@ const usePdfToCbzConverter = () => {
           });
 
           const blob = await response.blob();
+          if (timedOut) return;
           const filename = file.name.replace(/\.pdf$/i, '.cbz');
 
           initiateDownload(blob, filename);

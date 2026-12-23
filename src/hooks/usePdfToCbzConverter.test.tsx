@@ -105,4 +105,38 @@ describe('usePdfToCbzConverter', () => {
     expect(result.current.error).toMatch(/timed out/i);
     expect(result.current.isLoading).toBe(false);
   });
+
+  it('does not download when blob resolves after the timeout', async () => {
+    jest.useFakeTimers();
+    let resolveBlob: ((value: Blob) => void) | undefined;
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: null,
+      blob: () =>
+        new Promise<Blob>((resolve) => {
+          resolveBlob = resolve;
+        }),
+    });
+
+    const { result } = renderHook(() => usePdfToCbzConverter());
+
+    let pending: Promise<void> = Promise.resolve();
+    act(() => {
+      pending = result.current.handleFile(file, { timeoutMs: 50 });
+    });
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(50);
+      await pending;
+    });
+    expect(result.current.error).toMatch(/timed out/i);
+
+    await act(async () => {
+      resolveBlob?.(new Blob(['late cbz']));
+      await Promise.resolve();
+    });
+
+    expect(initiateDownload).not.toHaveBeenCalled();
+  });
 });

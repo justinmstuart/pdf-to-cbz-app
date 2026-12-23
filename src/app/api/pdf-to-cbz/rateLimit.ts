@@ -2,6 +2,7 @@ export interface RateLimitOptions {
   maxRequests: number;
   windowMs: number;
   now?: number;
+  maxBuckets?: number;
 }
 
 export interface RateLimitResult {
@@ -14,15 +15,40 @@ interface RateLimitBucket {
   resetAt: number;
 }
 
+const DEFAULT_MAX_BUCKETS = 10_000;
 const buckets = new Map<string, RateLimitBucket>();
+
+function pruneBuckets(now: number, maxBuckets: number): void {
+  if (buckets.size < maxBuckets) return;
+
+  for (const [key, bucket] of buckets) {
+    if (bucket.resetAt <= now) {
+      buckets.delete(key);
+    }
+  }
+
+  while (buckets.size >= maxBuckets) {
+    const oldestKey = buckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    buckets.delete(oldestKey);
+  }
+}
 
 export function checkRateLimit(
   key: string,
-  { maxRequests, windowMs, now = Date.now() }: RateLimitOptions,
+  {
+    maxRequests,
+    windowMs,
+    now = Date.now(),
+    maxBuckets = DEFAULT_MAX_BUCKETS,
+  }: RateLimitOptions,
 ): RateLimitResult {
   const current = buckets.get(key);
 
   if (!current || current.resetAt <= now) {
+    if (!current) {
+      pruneBuckets(now, maxBuckets);
+    }
     buckets.set(key, { count: 1, resetAt: now + windowMs });
     return { allowed: true, retryAfterSeconds: 0 };
   }
@@ -38,15 +64,25 @@ export function checkRateLimit(
   return { allowed: true, retryAfterSeconds: 0 };
 }
 
-export function getClientIp(headers: Headers): string {
-  const forwardedFor = headers.get('x-forwarded-for');
-  if (forwardedFor) {
-    const firstHop = forwardedFor.split(',')[0]?.trim();
-    if (firstHop) return firstHop;
+export function getClientIp(
+  headers: Headers,
+  trustProxyHeaders = false,
+): string {
+  if (trustProxyHeaders) {
+    const forwardedFor = headers.get('x-forwarded-for');
+    if (forwardedFor) {
+      const firstHop = forwardedFor.split(',')[0]?.trim();
+      if (firstHop) return firstHop;
+    }
+
+    const realIp = headers.get('x-real-ip')?.trim();
+    if (realIp) return realIp;
   }
 
-  const realIp = headers.get('x-real-ip')?.trim();
-  return realIp || 'unknown';
+  // The Web Request API does not expose the socket address. Without a trusted
+  // reverse proxy, all clients share one bucket rather than trusting spoofable
+  // forwarding headers.
+  return 'unknown';
 }
 
 export function resetRateLimit(): void {
