@@ -11,7 +11,7 @@ import PageFooter from '@/components/PageFooter';
 import usePdfToCbzConverter from '@/hooks/usePdfToCbzConverter';
 
 const Home: FC = () => {
-  const { isLoading, handleFile } = usePdfToCbzConverter();
+  const { isLoading, error, handleFile } = usePdfToCbzConverter();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -73,6 +73,15 @@ const Home: FC = () => {
           icon={<Spinner />}
           loadingText="Converting your PDF..."
         />
+
+        {error && (
+          <p
+            role="alert"
+            className="font-orbitron text-sm text-red-400 text-center max-w-2xl"
+          >
+            {error}
+          </p>
+        )}
 
         <input
           ref={fileInputRef}

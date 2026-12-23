@@ -20,14 +20,13 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 const Button: FC<ButtonProps> = ({
   variant = Variant.Primary,
   label,
-  onClick,
-  disabled = false,
+  className,
+  ...rest
 }: ButtonProps) => {
   return (
     <button
-      className={`${base} ${variants[variant]}`}
-      onClick={onClick}
-      disabled={disabled}
+      className={`${base} ${variants[variant]}${className ? ` ${className}` : ''}`}
+      {...rest}
     >
       {label}
     </button>

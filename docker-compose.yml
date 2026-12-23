@@ -10,4 +10,10 @@ services:
     environment:
       - API_BASE_URL=${API_BASE_URL:?Set API_BASE_URL to the backend API, e.g. http://localhost:8000}
       - API_SECRET_KEY=${API_SECRET_KEY:?Set API_SECRET_KEY to the backend API bearer token}
+      - CONVERSION_TIMEOUT_MS=${CONVERSION_TIMEOUT_MS:-}
+      - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-}
+      - RATE_LIMIT_MAX=${RATE_LIMIT_MAX:-}
+      - RATE_LIMIT_WINDOW_MS=${RATE_LIMIT_WINDOW_MS:-}
+      - TRUST_PROXY_HEADERS=${TRUST_PROXY_HEADERS:-}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
     restart: unless-stopped

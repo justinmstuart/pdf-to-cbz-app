@@ -61,23 +61,28 @@ If you call the API directly from a browser origin instead of through the Next.j
 ### Error handling
 
 - Missing server configuration (`API_BASE_URL` or `API_SECRET_KEY`) makes the proxy return `500` with a JSON error before contacting the API.
+- Cross-origin requests are rejected with `403` unless the `Origin` matches the app's own origin or appears in `ALLOWED_ORIGINS`; requests with no `Origin` header are allowed. Allowed cross-origin responses include `Access-Control-Allow-Origin` and related CORS headers, and `OPTIONS` preflight requests are handled.
+- Repeated requests from the same client IP are rejected with `429` and a `Retry-After` header once the rate limit is exceeded. Invalid requests and declared-oversized uploads do not consume quota.
 - Non-`multipart/form-data` requests return `400`; requests without a body return `400`.
+- Uploads larger than `MAX_UPLOAD_BYTES` return `413` (checked from `Content-Length` when present and enforced while streaming).
+- If the API times out, the proxy returns `504` with a JSON error and aborts the upstream request.
 - If the API is unreachable, or returns a successful status with an empty body, the proxy returns `502`.
-- Non-2xx responses from the API are forwarded with the API's status code and body detail wrapped as `{ "error": "..." }`.
-- In the browser, `useFetch` logs the response/error to the console and throws; `usePdfToCbzConverter` catches it, logs `console.error`, and clears the loading state. The UI does not currently show an inline error message to the user.
+- Non-2xx responses from the API are forwarded with the API's status code and a sanitized error detail wrapped as `{ "error": "..." }`. HTML error pages are replaced with the upstream status text.
+- In the browser, `useFetch` extracts a safe message from a JSON error response (`error` or `message`) with an HTTP-status fallback, and maps timeouts, cancellations, and network failures to clear messages. `usePdfToCbzConverter` exposes the `error` state, clears it when a new conversion starts, and resets the loading state on both success and failure. The page renders the error in an accessible alert (`role="alert"`).
 
-### Timeouts, upload limits, and privacy
+### Timeouts, upload limits, rate limiting, and privacy
 
-- **Timeouts:** Neither the browser nor the Next.js proxy sets an explicit timeout. The Flask API's gunicorn deployment defaults to `GUNICORN_TIMEOUT=120` seconds. Hosting platforms or reverse proxies in front of either service may enforce their own request timeouts and body-size limits.
-- **Upload limits:** The API defaults `MAX_CONTENT_LENGTH` and `MAX_FORM_MEMORY_SIZE` to `1,048,576,000` bytes each; see the [API reference](https://github.com/justinmstuart/pdf-to-cbz-api#api-reference) for status codes and configuration. The proxy streams the upload without buffering it in memory, and a platform in front of the app can impose a lower request limit.
+- **Timeouts:** The proxy aborts the upstream request after `CONVERSION_TIMEOUT_MS` milliseconds (default `130000`, slightly above the API's default `GUNICORN_TIMEOUT=120` seconds) and returns `504` if it times out before headers arrive. The timeout stays active while the response body streams; a post-header stall aborts the stream (the status code cannot change to `504` after streaming starts). The browser request uses the same timeout through completion of `response.blob()` (default `135000` ms); after a timeout it shows an error and suppresses any late download. Hosting platforms or reverse proxies in front of either service may enforce their own request timeouts.
+- **Upload limits:** The proxy enforces `MAX_UPLOAD_BYTES` (default `52428800`, 50 MiB) from both `Content-Length` and the streamed body, returning `413` without buffering the upload in memory. The API still defaults `MAX_CONTENT_LENGTH` and `MAX_FORM_MEMORY_SIZE` to `1,048,576,000` bytes each; see the [API reference](https://github.com/justinmstuart/pdf-to-cbz-api#api-reference) for status codes and configuration. A platform in front of the app can impose a lower request limit.
+- **Rate limiting and origin checks:** The proxy applies an in-memory fixed-window per-client-IP rate limiter (`RATE_LIMIT_MAX` requests per `RATE_LIMIT_WINDOW_MS`, defaults `10` per `60000` ms) and bounds the bucket map by evicting expired/oldest entries. Forwarding headers (`x-forwarded-for`/`x-real-ip`) are only used when `TRUST_PROXY_HEADERS=true`; enable that only behind a reverse proxy that overwrites them. Without a trusted client IP, per-IP limiting is skipped rather than collapsing all clients into one shared bucket. Quota is consumed only after request validation, and streamed uploads rejected as oversized are refunded. If an `Origin` header is present it must match the request's own origin or a comma-separated entry in `ALLOWED_ORIGINS`; allowed cross-origin requests receive CORS headers and `OPTIONS` preflights, including `Access-Control-Allow-Origin` and `Content-Disposition` exposure. The limiter is per-process and per-instance: it resets on restart and is not shared across replicas. Public deployments should add authentication, a WAF, or reverse-proxy rate limiting/controls in front of the app.
 - **Privacy:** Files are sent to the app's route handler only to be streamed to the API; the frontend does not write uploads to disk or retain them. The API writes temporary files while converting and removes them on the successful conversion path. This project keeps no user accounts or stored conversion history.
 
 ### Design decisions and tradeoffs
 
 - **Server-side API secret:** The bearer token lives only in server-side environment variables. Next.js inlines every `NEXT_PUBLIC_*` variable into the browser bundle, so API credentials must never use that prefix. The tradeoff is that uploads pass through the Next.js server, and `API_BASE_URL`/`API_SECRET_KEY` are runtime secrets rather than build-time `NEXT_PUBLIC_*` values.
-- **Shared bearer auth:** The API uses one shared secret rather than per-user authentication. Anyone who can reach the deployed route can convert PDFs; add authentication or rate limiting before exposing it as a public multi-tenant service.
-- **Streaming proxy:** The route handler forwards `request.body` as a stream to avoid buffering large PDFs, which requires the Node runtime and `duplex: 'half'` on Node's `fetch`. It also forwards the upstream `Content-Type` and `Content-Disposition` headers so the browser receives a CBZ attachment.
-- **Client-side download:** The browser derives the download filename by replacing `.pdf` with `.cbz` on the original filename and creates a temporary object URL; the server-provided filename is a sanitized fallback.
+- **Shared bearer auth:** The API uses one shared secret rather than per-user authentication. The proxy now includes basic origin checks, a request-size limit, and an in-memory rate limiter, but these are abuse-reduction controls, not authentication for a public multi-tenant service. Anyone who can reach the deployed route from an allowed origin/IP can convert PDFs; add authentication and infrastructure-level rate limiting before exposing it publicly.
+- **Streaming proxy:** The route handler forwards `request.body` through a byte-counting stream wrapper to avoid buffering large PDFs and enforce `MAX_UPLOAD_BYTES`, which requires the Node runtime and `duplex: 'half'` on Node's `fetch`. It also forwards the upstream `Content-Type` and `Content-Disposition` headers so the browser receives a CBZ attachment.
+- **Client-side download:** The browser derives the download filename by replacing `.pdf` with `.cbz` on the original filename and creates a temporary object URL whose revocation is deferred until after the click so browsers can start the download. The server-provided filename is a sanitized fallback.
 
 ## Tech Stack
 
@@ -112,13 +117,19 @@ Copy `.env.example` to `.env.local` and fill in the values:
 cp .env.example .env.local
 ```
 
-| Variable | Description | Example |
+| Variable | Description | Default / Example |
 |---|---|---|
 | `API_BASE_URL` | Base URL of the backend API, read by the server-side proxy | `http://localhost:8000` (Docker) or `http://localhost:5000` (local Flask) |
 | `API_SECRET_KEY` | Bearer token the server-side proxy sends to the API | `your-secret-key` |
 | `NEXT_PUBLIC_GITHUB_REPO_URL` | GitHub repo URL shown in the footer | `https://github.com/justinmstuart/pdf-to-cbz-app` |
+| `CONVERSION_TIMEOUT_MS` | Upstream API request timeout in milliseconds before the proxy returns `504` | `130000` |
+| `MAX_UPLOAD_BYTES` | Maximum request body size accepted by the proxy (`413` above this) | `52428800` (50 MiB) |
+| `RATE_LIMIT_MAX` | Maximum requests per client IP per rate-limit window | `10` |
+| `RATE_LIMIT_WINDOW_MS` | Rate-limit window in milliseconds | `60000` |
+| `TRUST_PROXY_HEADERS` | Set to `true` only behind a reverse proxy that overwrites `X-Forwarded-For`/`X-Real-IP` | `false` (per-IP limiting skipped until a trusted client IP is available) |
+| `ALLOWED_ORIGINS` | Optional comma-separated extra origins allowed to call the proxy, with CORS response and preflight headers | empty (same-origin only; requests without `Origin` are allowed) |
 
-`API_BASE_URL` and `API_SECRET_KEY` are server-only. Do not rename them to `NEXT_PUBLIC_*` — Next.js inlines every `NEXT_PUBLIC_*` variable into the browser bundle, which is exactly what the proxy exists to prevent.
+`API_BASE_URL` and `API_SECRET_KEY` are server-only. Do not rename them to `NEXT_PUBLIC_*` — Next.js inlines every `NEXT_PUBLIC_*` variable into the browser bundle, which is exactly what the proxy exists to prevent. The browser timeout defaults to `135000` ms in `useFetch` (slightly above the proxy default) and is configurable through `postWithFile`/`handleFile` options for callers and tests. Direct exposure without a reverse proxy disables per-IP limiting; put the app behind a trusted proxy and set `TRUST_PROXY_HEADERS=true` when per-client limiting is needed.
 
 ### Development Server
 
@@ -159,6 +170,8 @@ When building for GitHub Pages, the workflow sets `STORYBOOK_BASE_PATH=/pdf-to-c
 
 ### Build and Run with Docker Compose
 
+The default `docker-compose.yml` runs only this app and connects to an API you provide:
+
 ```bash
 API_BASE_URL=http://your-api:8000 \
 API_SECRET_KEY=your-secret \
@@ -166,7 +179,18 @@ NEXT_PUBLIC_GITHUB_REPO_URL=https://github.com/justinmstuart/pdf-to-cbz-app \
 docker compose up --build
 ```
 
-The app will be available at [http://localhost:3000](http://localhost:3000). `API_BASE_URL` and `API_SECRET_KEY` are runtime environment variables — changing them does not require a rebuild.
+The app will be available at [http://localhost:3000](http://localhost:3000). `API_BASE_URL` and `API_SECRET_KEY` are runtime environment variables — changing them does not require a rebuild. The optional hardening variables (`CONVERSION_TIMEOUT_MS`, `MAX_UPLOAD_BYTES`, `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `TRUST_PROXY_HEADERS`, `ALLOWED_ORIGINS`) are also passed through when set.
+
+### Optional Bundled App + API
+
+If you have a sibling checkout of [pdf-to-cbz-api](https://github.com/justinmstuart/pdf-to-cbz-api) with its `python-utils` submodule initialized (`git submodule update --init --recursive`), you can run both services locally with the optional bundled compose file:
+
+```bash
+API_SECRET_KEY=your-secret \
+docker compose -f docker-compose.bundled.yml up --build
+```
+
+This builds the app from `.` and the API from `${API_REPO_PATH:-../pdf-to-cbz-api}`, sets the app's `API_BASE_URL=http://api:8000`, and passes the same `API_SECRET_KEY` value to the API as `API_SECRET`. Override the API checkout location with `API_REPO_PATH=/path/to/pdf-to-cbz-api` if needed. The default `docker-compose.yml` remains a single-service setup and does not require the API repository.
 
 ### Build Manually
 
