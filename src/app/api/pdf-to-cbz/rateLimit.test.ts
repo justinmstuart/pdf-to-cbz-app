@@ -5,6 +5,7 @@
 import {
   checkRateLimit,
   getClientIp,
+  refundRateLimit,
   resetRateLimit,
 } from './rateLimit';
 
@@ -55,7 +56,34 @@ describe('rateLimit', () => {
       'x-forwarded-for': '203.0.113.9, 10.0.0.1',
     });
 
-    expect(getClientIp(headers)).toBe('unknown');
+    expect(getClientIp(headers)).toBeNull();
     expect(getClientIp(headers, true)).toBe('203.0.113.9');
+  });
+
+  it('refunds a consumed request without moving the window', () => {
+    expect(
+      checkRateLimit('client', {
+        maxRequests: 1,
+        windowMs: 60_000,
+        now: 1_000,
+      }).allowed,
+    ).toBe(true);
+    expect(
+      checkRateLimit('client', {
+        maxRequests: 1,
+        windowMs: 60_000,
+        now: 1_001,
+      }).allowed,
+    ).toBe(false);
+
+    refundRateLimit('client', 1_001);
+
+    expect(
+      checkRateLimit('client', {
+        maxRequests: 1,
+        windowMs: 60_000,
+        now: 1_002,
+      }).allowed,
+    ).toBe(true);
   });
 });

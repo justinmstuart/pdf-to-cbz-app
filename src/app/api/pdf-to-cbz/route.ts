@@ -7,7 +7,7 @@
  * the browser build, so the secret must only ever be read here.
  */
 
-import { checkRateLimit, getClientIp } from './rateLimit';
+import { checkRateLimit, getClientIp, refundRateLimit } from './rateLimit';
 
 export const runtime = 'nodejs';
 
@@ -145,51 +145,50 @@ async function readLimitedText(
   }
 }
 
+function getRequestOrigin(request: Request): string | null {
+  try {
+    return new URL(request.url).origin;
+  } catch {
+    return null;
+  }
+}
+
+function getAllowedOrigins(): string[] {
+  return (process.env.ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
 function isOriginAllowed(request: Request): boolean {
   const origin = request.headers.get('origin');
   if (!origin) return true;
 
-  let requestOrigin: string | null = null;
-  try {
-    requestOrigin = new URL(request.url).origin;
-  } catch {
-    requestOrigin = null;
-  }
+  if (origin === getRequestOrigin(request)) return true;
 
-  if (origin === requestOrigin) return true;
+  return getAllowedOrigins().includes(origin);
+}
 
-  const allowedOrigins = (process.env.ALLOWED_ORIGINS ?? '')
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+function getCorsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get('origin');
+  if (!origin || origin === getRequestOrigin(request)) return {};
+  if (!getAllowedOrigins().includes(origin)) return {};
 
-  return allowedOrigins.includes(origin);
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Expose-Headers': 'Content-Disposition',
+    'Access-Control-Max-Age': '600',
+    Vary: 'Origin',
+  };
 }
 
 function trustProxyHeaders(): boolean {
   return (process.env.TRUST_PROXY_HEADERS ?? '').toLowerCase() === 'true';
 }
 
-export async function POST(request: Request): Promise<Response> {
-  // Read configuration per request so it stays a runtime variable in the
-  // standalone build instead of a build-time constant.
-  const apiBaseUrl = process.env.API_BASE_URL;
-  const apiSecretKey = process.env.API_SECRET_KEY;
-
-  if (!apiBaseUrl) {
-    return Response.json(
-      { error: 'Missing server configuration: API_BASE_URL is not set.' },
-      { status: 500 },
-    );
-  }
-
-  if (!apiSecretKey) {
-    return Response.json(
-      { error: 'Missing server configuration: API_SECRET_KEY is not set.' },
-      { status: 500 },
-    );
-  }
-
+export async function OPTIONS(request: Request): Promise<Response> {
   if (!isOriginAllowed(request)) {
     return Response.json(
       { error: 'Origin is not allowed to use this endpoint.' },
@@ -197,42 +196,60 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  const rateLimitMax = parsePositiveInt(
-    process.env.RATE_LIMIT_MAX,
-    DEFAULT_RATE_LIMIT_MAX,
-  );
-  const rateLimitWindowMs = parsePositiveInt(
-    process.env.RATE_LIMIT_WINDOW_MS,
-    DEFAULT_RATE_LIMIT_WINDOW_MS,
-  );
-  const rateLimit = checkRateLimit(
-    getClientIp(request.headers, trustProxyHeaders()),
-    {
-      maxRequests: rateLimitMax,
-      windowMs: rateLimitWindowMs,
-    },
-  );
+  return new Response(null, {
+    status: 204,
+    headers: getCorsHeaders(request),
+  });
+}
 
-  if (!rateLimit.allowed) {
+export async function POST(request: Request): Promise<Response> {
+  if (!isOriginAllowed(request)) {
     return Response.json(
-      { error: 'Too many requests. Please try again later.' },
-      {
-        status: 429,
-        headers: { 'Retry-After': String(rateLimit.retryAfterSeconds) },
-      },
+      { error: 'Origin is not allowed to use this endpoint.' },
+      { status: 403 },
+    );
+  }
+
+  const corsHeaders = getCorsHeaders(request);
+  const withCors = (headers?: HeadersInit): Headers => {
+    const merged = new Headers(headers);
+    for (const [name, value] of Object.entries(corsHeaders)) {
+      merged.set(name, value);
+    }
+    return merged;
+  };
+  const jsonResponse = (body: unknown, init: ResponseInit = {}): Response =>
+    Response.json(body, { ...init, headers: withCors(init.headers) });
+
+  // Read configuration per request so it stays a runtime variable in the
+  // standalone build instead of a build-time constant.
+  const apiBaseUrl = process.env.API_BASE_URL;
+  const apiSecretKey = process.env.API_SECRET_KEY;
+
+  if (!apiBaseUrl) {
+    return jsonResponse(
+      { error: 'Missing server configuration: API_BASE_URL is not set.' },
+      { status: 500 },
+    );
+  }
+
+  if (!apiSecretKey) {
+    return jsonResponse(
+      { error: 'Missing server configuration: API_SECRET_KEY is not set.' },
+      { status: 500 },
     );
   }
 
   const contentType = request.headers.get('content-type');
   if (!contentType?.startsWith('multipart/form-data')) {
-    return Response.json(
+    return jsonResponse(
       { error: 'Expected a multipart/form-data file upload.' },
       { status: 400 },
     );
   }
 
   if (!request.body) {
-    return Response.json({ error: 'No file in request.' }, { status: 400 });
+    return jsonResponse({ error: 'No file in request.' }, { status: 400 });
   }
 
   const maxUploadBytes = parsePositiveInt(
@@ -245,7 +262,33 @@ export async function POST(request: Request): Promise<Response> {
   if (contentLengthHeader !== null) {
     const contentLength = Number(contentLengthHeader);
     if (Number.isFinite(contentLength) && contentLength > maxUploadBytes) {
-      return Response.json({ error: uploadTooLargeMessage }, { status: 413 });
+      return jsonResponse({ error: uploadTooLargeMessage }, { status: 413 });
+    }
+  }
+
+  const rateLimitMax = parsePositiveInt(
+    process.env.RATE_LIMIT_MAX,
+    DEFAULT_RATE_LIMIT_MAX,
+  );
+  const rateLimitWindowMs = parsePositiveInt(
+    process.env.RATE_LIMIT_WINDOW_MS,
+    DEFAULT_RATE_LIMIT_WINDOW_MS,
+  );
+  const clientIp = getClientIp(request.headers, trustProxyHeaders());
+  if (clientIp) {
+    const rateLimit = checkRateLimit(clientIp, {
+      maxRequests: rateLimitMax,
+      windowMs: rateLimitWindowMs,
+    });
+
+    if (!rateLimit.allowed) {
+      return jsonResponse(
+        { error: 'Too many requests. Please try again later.' },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(rateLimit.retryAfterSeconds) },
+        },
+      );
     }
   }
 
@@ -294,18 +337,19 @@ export async function POST(request: Request): Promise<Response> {
     clearTimeout(timeoutId);
 
     if (exceededUploadSize) {
-      return Response.json({ error: uploadTooLargeMessage }, { status: 413 });
+      if (clientIp) refundRateLimit(clientIp);
+      return jsonResponse({ error: uploadTooLargeMessage }, { status: 413 });
     }
 
     if (timedOut || (error instanceof Error && error.name === 'TimeoutError')) {
-      return Response.json(
+      return jsonResponse(
         { error: 'The conversion API timed out.' },
         { status: 504 },
       );
     }
 
     console.error('Error proxying PDF conversion request:', error);
-    return Response.json(
+    return jsonResponse(
       { error: 'Could not reach the conversion API.' },
       { status: 502 },
     );
@@ -323,13 +367,13 @@ export async function POST(request: Request): Promise<Response> {
     clearTimeout(timeoutId);
 
     if (timedOut) {
-      return Response.json(
+      return jsonResponse(
         { error: 'The conversion API timed out.' },
         { status: 504 },
       );
     }
 
-    return Response.json(
+    return jsonResponse(
       {
         error: extractUpstreamError(
           detail,
@@ -343,7 +387,7 @@ export async function POST(request: Request): Promise<Response> {
 
   if (!upstream.body) {
     clearTimeout(timeoutId);
-    return Response.json(
+    return jsonResponse(
       { error: 'The conversion API returned an empty response.' },
       { status: 502 },
     );
@@ -377,12 +421,12 @@ export async function POST(request: Request): Promise<Response> {
 
   return new Response(responseBody, {
     status: upstream.status,
-    headers: {
+    headers: withCors({
       'Content-Type':
         upstream.headers.get('content-type') ?? 'application/octet-stream',
       'Content-Disposition':
         upstream.headers.get('content-disposition') ??
         'attachment; filename="converted.cbz"',
-    },
+    }),
   });
 }

@@ -106,6 +106,105 @@ describe('usePdfToCbzConverter', () => {
     expect(result.current.isLoading).toBe(false);
   });
 
+  it('aborts the previous conversion and ignores stale errors when a new file is selected', async () => {
+    let firstSignal: AbortSignal | undefined;
+    let rejectFirst: ((reason: unknown) => void) | undefined;
+    let resolveSecond: ((value: unknown) => void) | undefined;
+    (global.fetch as jest.Mock)
+      .mockImplementationOnce((_url: string, init: RequestInit) => {
+        firstSignal = init.signal ?? undefined;
+        return new Promise((_, reject) => {
+          rejectFirst = reject;
+        });
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const { result } = renderHook(() => usePdfToCbzConverter());
+
+    let first: Promise<void> = Promise.resolve();
+    act(() => {
+      first = result.current.handleFile(file);
+    });
+
+    let second: Promise<void> = Promise.resolve();
+    act(() => {
+      second = result.current.handleFile(file);
+    });
+
+    expect(firstSignal?.aborted).toBe(true);
+    expect(result.current.isLoading).toBe(true);
+
+    await act(async () => {
+      rejectFirst?.(new Error('first conversion failed'));
+      await first;
+    });
+
+    expect(result.current.error).toBeNull();
+    expect(result.current.isLoading).toBe(true);
+
+    await act(async () => {
+      resolveSecond?.({
+        ok: true,
+        status: 200,
+        blob: () => Promise.resolve(new Blob(['cbz'])),
+      });
+      await second;
+    });
+
+    expect(result.current.error).toBeNull();
+    expect(result.current.isLoading).toBe(false);
+    expect(initiateDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a stale timeout after a newer conversion starts', async () => {
+    jest.useFakeTimers();
+    let resolveSecond: ((value: unknown) => void) | undefined;
+    (global.fetch as jest.Mock)
+      .mockImplementationOnce(() => new Promise(() => undefined))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const { result } = renderHook(() => usePdfToCbzConverter());
+
+    let first: Promise<void> = Promise.resolve();
+    act(() => {
+      first = result.current.handleFile(file, { timeoutMs: 50 });
+    });
+    let second: Promise<void> = Promise.resolve();
+    act(() => {
+      second = result.current.handleFile(file, { timeoutMs: 10_000 });
+    });
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(50);
+      await first;
+    });
+
+    expect(result.current.error).toBeNull();
+    expect(result.current.isLoading).toBe(true);
+
+    await act(async () => {
+      resolveSecond?.({
+        ok: true,
+        status: 200,
+        blob: () => Promise.resolve(new Blob(['cbz'])),
+      });
+      await second;
+    });
+
+    expect(result.current.isLoading).toBe(false);
+    expect(initiateDownload).toHaveBeenCalledTimes(1);
+  });
+
   it('does not download when blob resolves after the timeout', async () => {
     jest.useFakeTimers();
     let resolveBlob: ((value: Blob) => void) | undefined;

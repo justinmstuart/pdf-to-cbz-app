@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 
-import { POST } from './route';
+import { OPTIONS, POST } from './route';
 import { resetRateLimit } from './rateLimit';
 
 const CBZ_BYTES = new Uint8Array([
@@ -184,7 +184,7 @@ describe('POST /api/pdf-to-cbz', () => {
     expect(body.error).toContain('Could not reach the conversion API');
   });
 
-  it('ignores spoofed forwarding headers unless TRUST_PROXY_HEADERS is enabled', async () => {
+  it('does not create a shared bucket from spoofed forwarding headers', async () => {
     process.env.RATE_LIMIT_MAX = '1';
     (global.fetch as jest.Mock).mockImplementation(() =>
       Promise.resolve(successfulUpstreamResponse()),
@@ -198,7 +198,62 @@ describe('POST /api/pdf-to-cbz', () => {
     );
 
     expect(first.status).toBe(200);
-    expect(second.status).toBe(429);
+    expect(second.status).toBe(200);
+  });
+
+  it('does not consume rate limit quota for invalid or oversized requests', async () => {
+    process.env.RATE_LIMIT_MAX = '1';
+    process.env.TRUST_PROXY_HEADERS = 'true';
+    (global.fetch as jest.Mock).mockImplementation(() =>
+      Promise.resolve(successfulUpstreamResponse()),
+    );
+    const headers = { 'x-forwarded-for': '203.0.113.5' };
+
+    const invalid = await POST(
+      new Request('http://localhost:3000/api/pdf-to-cbz', {
+        method: 'POST',
+        headers,
+        body: 'not multipart',
+      }),
+    );
+    const oversized = await POST(
+      createRawRequest(new Uint8Array([1, 2, 3]), {
+        ...headers,
+        'content-length': String(50 * 1024 * 1024 + 1),
+      }),
+    );
+    const valid = await POST(createUploadRequest(headers));
+
+    expect(invalid.status).toBe(400);
+    expect(oversized.status).toBe(413);
+    expect(valid.status).toBe(200);
+  });
+
+  it('refunds rate limit quota for streamed uploads rejected as oversized', async () => {
+    process.env.RATE_LIMIT_MAX = '1';
+    process.env.TRUST_PROXY_HEADERS = 'true';
+    process.env.MAX_UPLOAD_BYTES = '1024';
+    (global.fetch as jest.Mock)
+      .mockImplementationOnce(async (_url: string, init: RequestInit) => {
+        const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+        for (;;) {
+          const { done } = await reader.read();
+          if (done) break;
+        }
+        return successfulUpstreamResponse();
+      })
+      .mockImplementationOnce(() =>
+        Promise.resolve(successfulUpstreamResponse()),
+      );
+    const headers = { 'x-forwarded-for': '203.0.113.6' };
+
+    const oversized = await POST(
+      createRawRequest(new Uint8Array(2048), headers),
+    );
+    const valid = await POST(createUploadRequest(headers));
+
+    expect(oversized.status).toBe(413);
+    expect(valid.status).toBe(200);
   });
 
   it('aborts a stalled response body after the upstream timeout', async () => {
@@ -325,7 +380,7 @@ describe('POST /api/pdf-to-cbz', () => {
     expect(response.status).toBe(200);
   });
 
-  it('allows origins listed in ALLOWED_ORIGINS', async () => {
+  it('allows origins listed in ALLOWED_ORIGINS and returns CORS headers', async () => {
     process.env.ALLOWED_ORIGINS =
       'https://allowed.example, https://other.example';
     (global.fetch as jest.Mock).mockResolvedValue(successfulUpstreamResponse());
@@ -335,6 +390,50 @@ describe('POST /api/pdf-to-cbz', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('access-control-allow-origin')).toBe(
+      'https://allowed.example',
+    );
+    expect(response.headers.get('access-control-expose-headers')).toBe(
+      'Content-Disposition',
+    );
+    expect(response.headers.get('vary')).toContain('Origin');
+  });
+
+  it('answers CORS preflight requests for allowed origins', async () => {
+    process.env.ALLOWED_ORIGINS = 'https://allowed.example';
+    const request = new Request('http://localhost:3000/api/pdf-to-cbz', {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://allowed.example',
+        'access-control-request-method': 'POST',
+      },
+    });
+
+    const response = await OPTIONS(request);
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get('access-control-allow-origin')).toBe(
+      'https://allowed.example',
+    );
+    expect(response.headers.get('access-control-allow-methods')).toContain(
+      'POST',
+    );
+    expect(response.headers.get('access-control-allow-headers')).toContain(
+      'Content-Type',
+    );
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects CORS preflight requests from disallowed origins', async () => {
+    const request = new Request('http://localhost:3000/api/pdf-to-cbz', {
+      method: 'OPTIONS',
+      headers: { origin: 'https://evil.example' },
+    });
+
+    const response = await OPTIONS(request);
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
   });
 
   it('allows requests without an Origin header', async () => {

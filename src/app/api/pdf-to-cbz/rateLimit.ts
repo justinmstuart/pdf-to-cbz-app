@@ -67,7 +67,7 @@ export function checkRateLimit(
 export function getClientIp(
   headers: Headers,
   trustProxyHeaders = false,
-): string {
+): string | null {
   if (trustProxyHeaders) {
     const forwardedFor = headers.get('x-forwarded-for');
     if (forwardedFor) {
@@ -79,10 +79,18 @@ export function getClientIp(
     if (realIp) return realIp;
   }
 
-  // The Web Request API does not expose the socket address. Without a trusted
-  // reverse proxy, all clients share one bucket rather than trusting spoofable
-  // forwarding headers.
-  return 'unknown';
+  // The Web Request API does not expose the socket address. Return null
+  // instead of collapsing every caller into a shared "unknown" bucket, which
+  // would let one client exhaust the limit for everyone.
+  return null;
+}
+
+export function refundRateLimit(key: string, now = Date.now()): void {
+  const current = buckets.get(key);
+  if (!current || current.resetAt <= now) return;
+  if (current.count > 0) {
+    current.count -= 1;
+  }
 }
 
 export function resetRateLimit(): void {

@@ -37,7 +37,10 @@ describe('initiateDownload', () => {
     expect(clickSpy).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).not.toHaveBeenCalled();
 
-    jest.runAllTimers();
+    jest.advanceTimersByTime(499);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(1);
 
     expect(revokeObjectURL).toHaveBeenCalledWith(
       'blob:http://localhost/test',
