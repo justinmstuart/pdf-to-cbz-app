@@ -193,8 +193,6 @@ This builds the app from `.` and the API from `${API_REPO_PATH:-../pdf-to-cbz-ap
 
 ### Build Manually
 
-### Build Manually
-
 ```bash
 docker build \
   --build-arg NEXT_PUBLIC_GITHUB_REPO_URL=https://github.com/justinmstuart/pdf-to-cbz-app \
