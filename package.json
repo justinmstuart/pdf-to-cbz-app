@@ -14,16 +14,16 @@
     "format": "prettier --write ."
   },
   "dependencies": {
-    "next": "16.5.2",
+    "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-spinners": "^0.17.1"
+    "react-spinners": "^0.20.0"
   },
   "devDependencies": {
-    "@storybook/addon-a11y": "^11.0.7",
-    "@storybook/addon-docs": "^11.0.7",
-    "@storybook/addon-themes": "^11.0.7",
-    "@storybook/nextjs-vite": "11.0.7",
+    "@storybook/addon-a11y": "^11.1.2",
+    "@storybook/addon-docs": "^11.1.2",
+    "@storybook/addon-themes": "^11.1.2",
+    "@storybook/nextjs-vite": "11.1.2",
     "@tailwindcss/postcss": "^4",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
@@ -33,17 +33,17 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^10",
-    "eslint-config-next": "16.5.2",
-    "eslint-plugin-storybook": "^11.0.7",
+    "eslint-config-next": "16.5.3",
+    "eslint-plugin-storybook": "^11.1.2",
     "jest": "^30.5.2",
     "jest-environment-jsdom": "^30.5.2",
     "prettier": "^3.10.3",
     "storybook": "^11.0.7",
     "tailwindcss": "^4",
-    "ts-jest": "^29.4.15",
+    "ts-jest": "^29.4.16",
     "ts-node": "^10.9.2",
-    "typescript": "^5",
-    "vite": "^8.4.4"
+    "typescript": "^7",
+    "vite": "^8.4.6"
   },
   "overrides": {
     "glob": {
